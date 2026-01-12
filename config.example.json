@@ -1,0 +1,27 @@
+{
+    "system": "chi_cpd",
+    "poll_interval": 10.0,
+    "output_dir": "./transcripts",
+    
+    "transcription": {
+        "backend": "whisper",
+        "model_size": "base",
+        "device": "auto",
+        "language": "en"
+    },
+    
+    "keywords": {
+        "detect_names": true,
+        "detect_addresses": true,
+        "detect_license_plates": true,
+        "detect_phonetics": true,
+        "detect_unit_ids": true,
+        "custom_keywords": []
+    },
+    
+    "client": {
+        "request_delay": 1.0
+    },
+    
+    "talkgroups": null
+}
