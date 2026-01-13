@@ -21,6 +21,15 @@ from .keyword_detector import DetectedKeyword, KeywordAlert, KeywordDetector, Ke
 from .openmhz_client import Call, OpenMHZClient, System, Talkgroup
 from .transcriber import Transcriber, TranscriptionResult
 
+# Optional Elasticsearch support
+try:
+    from .elasticsearch_output import ElasticsearchConfig, ElasticsearchOutput
+    ELASTICSEARCH_AVAILABLE = True
+except ImportError:
+    ELASTICSEARCH_AVAILABLE = False
+    ElasticsearchConfig = None
+    ElasticsearchOutput = None
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,7 +101,8 @@ class RadioScribeMonitor:
         output_dir: str = None,
         on_call_processed: Callable[[CallRecord], None] = None,
         on_keyword_alert: Callable[[CallRecord, DetectedKeyword], None] = None,
-        talkgroup_filter: list[int] = None
+        talkgroup_filter: list[int] = None,
+        elasticsearch_config: "ElasticsearchConfig" = None
     ):
         """
         Initialize the RadioScribe monitor.
@@ -107,6 +117,7 @@ class RadioScribeMonitor:
             on_call_processed: Callback when a call is processed
             on_keyword_alert: Callback when a keyword alert is triggered
             talkgroup_filter: Optional list of talkgroup numbers to monitor
+            elasticsearch_config: Optional ElasticsearchConfig for ES output
         """
         self.system_short_name = system_short_name.lower()
         self.poll_interval = poll_interval
@@ -119,6 +130,17 @@ class RadioScribeMonitor:
         self.client = openmhz_client or OpenMHZClient()
         self.transcriber = transcriber or Transcriber()
         self.keyword_detector = keyword_detector or KeywordDetector()
+        
+        # Initialize Elasticsearch output if configured
+        self.elasticsearch_output = None
+        if elasticsearch_config:
+            if not ELASTICSEARCH_AVAILABLE:
+                raise ImportError(
+                    "elasticsearch package is required for Elasticsearch output. "
+                    "Install it with: pip install 'radioscribe[elasticsearch]'"
+                )
+            self.elasticsearch_output = ElasticsearchOutput(elasticsearch_config)
+            logger.info(f"Elasticsearch output enabled: {elasticsearch_config.index_name}")
         
         # State
         self._stop_event = Event()
@@ -253,6 +275,13 @@ class RadioScribeMonitor:
         # Save to output file if configured
         if self.output_dir:
             self._save_record(record)
+        
+        # Index to Elasticsearch if configured
+        if self.elasticsearch_output:
+            try:
+                self.elasticsearch_output.index_call_record(record)
+            except Exception as e:
+                logger.error(f"Failed to index to Elasticsearch: {e}")
     
     def _save_record(self, record: CallRecord):
         """Save a call record to the output directory."""
@@ -328,6 +357,10 @@ class RadioScribeMonitor:
         """Stop the monitoring loop."""
         logger.info("Stopping RadioScribe monitor")
         self._stop_event.set()
+        
+        # Close Elasticsearch connection
+        if self.elasticsearch_output:
+            self.elasticsearch_output.close()
 
 
 def create_monitor_from_config(config: dict) -> RadioScribeMonitor:
@@ -342,6 +375,16 @@ def create_monitor_from_config(config: dict) -> RadioScribeMonitor:
             - transcription: Transcription config dict
             - keywords: Keyword detection config dict
             - talkgroups: List of talkgroup numbers to filter
+            - elasticsearch: Elasticsearch config dict with keys:
+                - enabled: Whether to enable Elasticsearch output
+                - hosts: List of Elasticsearch hosts
+                - index_name: Index name (default: "radioscribe")
+                - username: Basic auth username
+                - password: Basic auth password
+                - api_key: API key for authentication
+                - cloud_id: Elastic Cloud ID
+                - ca_certs: Path to CA certificates
+                - verify_certs: Whether to verify SSL certs
             
     Returns:
         Configured RadioScribeMonitor instance
@@ -368,6 +411,18 @@ def create_monitor_from_config(config: dict) -> RadioScribeMonitor:
         request_delay=client_config.get("request_delay", 1.0)
     )
     
+    # Create Elasticsearch config if enabled
+    elasticsearch_config = None
+    es_config = config.get("elasticsearch", {})
+    if es_config.get("enabled", False):
+        if not ELASTICSEARCH_AVAILABLE:
+            logger.warning(
+                "Elasticsearch output enabled in config but elasticsearch package not installed. "
+                "Install it with: pip install 'radioscribe[elasticsearch]'"
+            )
+        else:
+            elasticsearch_config = ElasticsearchConfig.from_dict(es_config)
+    
     # Create monitor
     monitor = RadioScribeMonitor(
         system_short_name=config["system"],
@@ -376,7 +431,8 @@ def create_monitor_from_config(config: dict) -> RadioScribeMonitor:
         openmhz_client=client,
         poll_interval=config.get("poll_interval", 10.0),
         output_dir=config.get("output_dir"),
-        talkgroup_filter=config.get("talkgroups")
+        talkgroup_filter=config.get("talkgroups"),
+        elasticsearch_config=elasticsearch_config
     )
     
     return monitor
@@ -443,6 +499,35 @@ def main():
         "--list-talkgroups",
         action="store_true",
         help="List talkgroups for the specified system and exit"
+    )
+    
+    # Elasticsearch arguments
+    parser.add_argument(
+        "--elasticsearch",
+        nargs="+",
+        metavar="HOST",
+        help="Elasticsearch host(s) to output to (e.g., http://localhost:9200)"
+    )
+    parser.add_argument(
+        "--es-index",
+        default="radioscribe",
+        help="Elasticsearch index name (default: radioscribe)"
+    )
+    parser.add_argument(
+        "--es-user",
+        help="Elasticsearch username for basic auth"
+    )
+    parser.add_argument(
+        "--es-password",
+        help="Elasticsearch password for basic auth"
+    )
+    parser.add_argument(
+        "--es-api-key",
+        help="Elasticsearch API key for authentication"
+    )
+    parser.add_argument(
+        "--es-cloud-id",
+        help="Elastic Cloud ID for cloud deployments"
     )
     
     args = parser.parse_args()
@@ -516,6 +601,24 @@ def main():
         if "keywords" not in config:
             config["keywords"] = {}
         config["keywords"]["custom_keywords"] = args.keywords
+    
+    # Elasticsearch config
+    if args.elasticsearch or args.es_cloud_id:
+        if "elasticsearch" not in config:
+            config["elasticsearch"] = {}
+        config["elasticsearch"]["enabled"] = True
+        if args.elasticsearch:
+            config["elasticsearch"]["hosts"] = args.elasticsearch
+        if args.es_index:
+            config["elasticsearch"]["index_name"] = args.es_index
+        if args.es_user:
+            config["elasticsearch"]["username"] = args.es_user
+        if args.es_password:
+            config["elasticsearch"]["password"] = args.es_password
+        if args.es_api_key:
+            config["elasticsearch"]["api_key"] = args.es_api_key
+        if args.es_cloud_id:
+            config["elasticsearch"]["cloud_id"] = args.es_cloud_id
     
     # Create and run monitor
     monitor = create_monitor_from_config(config)

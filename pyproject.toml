@@ -31,11 +31,16 @@ dependencies = [
 
 [project.optional-dependencies]
 openai = ["openai>=1.0.0"]
+elasticsearch = ["elasticsearch>=8.0.0"]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
     "black>=23.0.0",
     "ruff>=0.1.0",
+]
+all = [
+    "openai>=1.0.0",
+    "elasticsearch>=8.0.0",
 ]
 
 [project.scripts]

@@ -23,5 +23,18 @@
         "request_delay": 1.0
     },
     
+    "elasticsearch": {
+        "enabled": false,
+        "hosts": ["http://localhost:9200"],
+        "index_name": "radioscribe",
+        "username": null,
+        "password": null,
+        "api_key": null,
+        "cloud_id": null,
+        "ca_certs": null,
+        "verify_certs": true,
+        "ssl_show_warn": true
+    },
+    
     "talkgroups": null
 }
